@@ -60,13 +60,68 @@ async function peer(){
 }
 async function share(){
  const link=location.href.split('#')[0]+'#desk='+encodeURIComponent(host.id)
- popup('Join this desk','<p>Scan on another device. Anyone with this link can take a ticket. Use sample data only.</p><div id="qr"></div><input readonly aria-label="Join link"><div class="buttons">'+button('copy','Copy link')+'</div>')
+ popup('Join this desk','<p>Open the visitor tab here or scan on another device. Anyone with this link can take a ticket. Use sample data only.</p><div id="qr"></div><input readonly aria-label="Join link"><div class="buttons">'+button('copy','Copy link')+'</div>')
  modal.querySelector('input').value=link
+ const a=document.createElement('a')
+ a.href=link;a.target='_blank';a.rel='noopener';a.textContent='Open visitor tab'
+ modal.querySelector('.buttons').append(a)
  try{
   if(!window.QRCode)await script('https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js')
   if($('#qr'))new QRCode($('#qr'),{text:link,width:190,height:190,correctLevel:QRCode.CorrectLevel.M})
  }catch{if($('#qr'))$('#qr').textContent='QR unavailable. Use the link below.'}
 }
+// Prefer a same-origin tab when available. Cross-device sessions still use WebRTC.
+let localBus,localClient
+function serveTabs(id){
+ if(!window.BroadcastChannel)return
+ localBus=new BroadcastChannel('queueless:'+id)
+ const peers=new Map()
+ localBus.onmessage=({data})=>{
+  const {who,cmd}=data||{}
+  if(!live||typeof who!=='string')return
+  if(cmd==='hello'){
+   if(!peers.has(who)){
+    const c={open:true,send:payload=>localBus.postMessage({who,payload})}
+    peers.set(who,c);visitors.set(c,0)
+   }
+   send(peers.get(who));return
+  }
+  const c=peers.get(who)
+  if(!c)return
+  if(cmd==='bye'){
+   const id=visitors.get(c)
+   visitors.delete(c);peers.delete(who)
+   if(id){d=apply(d,'leave',id);update()}
+  }else if(['join','leave','away','return'].includes(cmd))move(cmd,c)
+ }
+}
+function endTabs(){
+ if(localBus){localBus.postMessage({ended:true});localBus.close();localBus=null}
+}
+window.addEventListener('pagehide',()=>{
+ if(localClient)localClient.send('bye')
+ endTabs()
+})
+function tryTab(){
+ if(!window.BroadcastChannel)return connect()
+ const who=crypto.randomUUID()
+ const bus=new BroadcastChannel('queueless:'+room)
+ pending=true;view()
+ localClient={open:true,send:cmd=>bus.postMessage({who,cmd})}
+ const fallback=setTimeout(()=>{bus.close();localClient=null;connect()},900)
+ bus.onmessage=({data})=>{
+  if(data?.ended){
+   clearTimeout(fallback);localClient=null;linked=pending=false;bus.close();view();return
+  }
+  if(data?.who!==who||!data.payload)return
+  const {desk:v,ticket:id}=data.payload
+  if(!v||!Array.isArray(v.waiting)||!Array.isArray(v.away)||![...v.waiting,...v.away,v.serving,v.completed,v.missed,v.minutes,id].every(Number.isSafeInteger))return
+  clearTimeout(fallback)
+  channel=localClient;d=v;ticket=id;linked=true;pending=false;view()
+ }
+ localClient.send('hello')
+}
+
 async function start(){
  pending=true;modal.close();view()
  let p
@@ -79,7 +134,7 @@ async function start(){
  p.on('error',fail)
  p.on('open',()=>{
   if(p!==host||!pending)return
-  pending=false;live=true;ticket=0;d=fresh(false);view();share()
+  pending=false;live=true;serveTabs(p.id);ticket=0;d=fresh(false);view();share()
  })
  p.on('connection',c=>{
   c.on('open',()=>{visitors.set(c,0);send(c)})
@@ -110,7 +165,7 @@ document.addEventListener('click',async e=>{
  const op=e.target.closest('[data-op]')?.dataset.op
  if(!op)return
  if(op==='close')return modal.close()
- if(op==='retry'){client?.destroy();return connect()}
+ if(op==='retry'){client?.destroy();return tryTab()}
  if(['join','away','return','leave'].includes(op)){
   if(op==='away'&&!confirm('Release your place? You will return at the back.'))return
   if(op==='leave'&&!confirm('Cancel this ticket?'))return
@@ -121,7 +176,7 @@ document.addEventListener('click',async e=>{
  if(op==='desk'||op==='guest')operator=op==='desk'
  if(op==='walk')d=apply(d,'join')
  if(['next','miss','pause'].includes(op))d=apply(d,op)
- if(op==='reset'&&confirm('Close all tickets and restore sample data?')){live=false;pending=false;visitors.clear();host?.destroy();ticket=0;d=fresh()}
+ if(op==='reset'&&confirm('Close all tickets and restore sample data?')){live=false;pending=false;endTabs();visitors.clear();host?.destroy();ticket=0;d=fresh()}
  if(op==='start')return popup('Start an empty desk?', '<p>Sample tickets will be cleared. PeerJS Cloud helps connect tabs via WebRTC. Peers may learn network addresses. Keep the operator tab open. No personal details are required.</p>'+button('confirm','Start session','primary'))
  if(op==='confirm')return start()
  if(op==='share')return share()
@@ -132,4 +187,4 @@ document.addEventListener('click',async e=>{
  }
  update()
 })
-if(remote)connect();else view()
+if(remote)tryTab();else view()
