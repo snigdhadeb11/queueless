@@ -2,7 +2,7 @@ import {fresh,apply,status,wait} from './model.js'
 const $=s=>document.querySelector(s), modal=$('dialog')
 const room=new URLSearchParams(location.hash.slice(1)).get('desk')
 const remote=!!room
-let operator=false,d=fresh(),ticket=0,host,client,channel,live=false,linked=false,pending=false
+let localOnly=false,operator=false,d=fresh(),ticket=0,host,client,channel,live=false,linked=false,pending=false
 const visitors=new Map()
 const label=n=>n?'A'+String(n).padStart(2,'0'):'—'
 const button=(action,title,css='',disabled=false)=>`<button data-op="${action}" class="${css}" ${disabled?'disabled':''}>${title}</button>`
@@ -12,7 +12,7 @@ function popup(title,body){
 }
 function view(){
  $('#tabs').innerHTML=remote?'':button('guest','Customer',!operator?'on':'')+button('desk','Operator',operator?'on':'')
- $('#network').textContent=remote?(linked?'Connected to counter':'Counter disconnected'):live?'Live desk · Keep this tab open':'Local demo · Refresh to reset'
+ $('#network').textContent=remote?(linked?'Connected to counter':'Counter disconnected'):localOnly?'Local desk · Keep this tab open':live?'Live desk · Keep this tab open':'Local demo · Refresh to reset'
  if(remote&&!linked){
  $('main').innerHTML=`<section class="panel"><h2>${pending?'Connecting to desk…':'No live connection'}</h2><p>${pending?'Waiting for the operator.':'Ask the operator to keep the desk open. If you already joined, check your ticket with staff before joining again.'}</p>${pending?'':button('retry','Reconnect')}</section>`;return}
  const st=status(d,ticket),guest=st==='new'||st==='closed'
@@ -36,7 +36,7 @@ function view(){
  ${operator?`<label>Minutes per ticket <select id="minutes">${[2,5,10,15,20].map(n=>`<option ${d.minutes===n?'selected':''}>${n}</option>`).join('')}</select></label>
  <div class="buttons">${button('pause',d.open?'Pause entry':'Resume entry')}${button('walk','Add walk-in','',!canJoin)}</div>`:
  `<div class="row"><small>Now serving</small><b class="big">${label(d.serving)}</b></div><p>${remote?'Keep this tab open for updates. Leaving the page can disconnect your ticket.':'Try both sides. Get a ticket, then switch to Operator to move the line.'}</p>${remote?'':button('desk','Open operator view')}`}</section>
- ${operator?`<section class="panel"><h2>${live?'Invite customers':'Open a live desk'}</h2><p>${live?'Share the join link while this tab stays open.':'Start an empty queue and share a QR code. This clears the sample tickets.'}</p><div class="buttons">${button(live?'share':'start',live?'Show QR & link':'Start live desk','primary',pending)}${button('reset',live?'End session':'Reset demo')}</div></section>`:''}</div></div>`
+ ${operator?`<section class="panel"><h2>${live?'Invite customers':'Open a live desk'}</h2><p>${live?'Share the join link while this tab stays open.':'Start an empty queue and share a QR code. This clears the sample tickets.'}</p><div class="buttons">${button(live?'share':'start',live?(localOnly?'Open invitation':'Show QR & link'):'Start live desk','primary',pending)}${!live?button('local','Two-tab demo','',pending):''}${button('reset',live?'End session':'Reset demo')}</div></section>`:''}</div></div>`
 }
 function send(c){
  if(c.open)c.send({desk:d,ticket:visitors.get(c)||0})
@@ -65,6 +65,10 @@ async function share(){
  const a=document.createElement('a')
  a.href=link;a.target='_blank';a.rel='noopener';a.textContent='Open visitor tab'
  modal.querySelector('.buttons').append(a)
+ if(localOnly){
+  modal.querySelector('p').textContent='Open a second tab in this browser. Local demo links work only in the same browser profile.'
+  return
+ }
  try{
   if(!window.QRCode)await script('https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js')
   if($('#qr'))new QRCode($('#qr'),{text:link,width:190,height:190,correctLevel:QRCode.CorrectLevel.M})
@@ -108,7 +112,7 @@ function tryTab(){
  const bus=new BroadcastChannel('queueless:'+room)
  pending=true;view()
  localClient={open:true,send:cmd=>bus.postMessage({who,cmd})}
- const fallback=setTimeout(()=>{bus.close();localClient=null;connect()},900)
+ const fallback=setTimeout(()=>{bus.close();localClient=null;if(room.startsWith('local-')){pending=false;view()}else connect()},900)
  bus.onmessage=({data})=>{
   if(data?.ended){
    clearTimeout(fallback);localClient=null;linked=pending=false;bus.close();view();return
@@ -176,7 +180,13 @@ document.addEventListener('click',async e=>{
  if(op==='desk'||op==='guest')operator=op==='desk'
  if(op==='walk')d=apply(d,'join')
  if(['next','miss','pause'].includes(op))d=apply(d,op)
- if(op==='reset'&&confirm('Close all tickets and restore sample data?')){live=false;pending=false;endTabs();visitors.clear();host?.destroy();ticket=0;d=fresh()}
+ if(op==='reset'&&confirm('Close all tickets and restore sample data?')){live=false;localOnly=false;pending=false;endTabs();visitors.clear();host?.destroy();ticket=0;d=fresh()}
+ if(op==='local')return popup('Try two tabs?', '<p>Start an empty queue in this browser. This clears sample tickets. Keep the operator tab open.</p>'+button('beginlocal','Start local desk','primary'))
+ if(op==='beginlocal'){
+   localOnly=live=true
+   host={id:'local-'+crypto.randomUUID(),destroy(){}}
+   serveTabs(host.id);d=fresh(false);ticket=0;view();share();return
+ }
  if(op==='start')return popup('Start an empty desk?', '<p>Sample tickets will be cleared. PeerJS Cloud helps connect tabs via WebRTC. Peers may learn network addresses. Keep the operator tab open. No personal details are required.</p>'+button('confirm','Start session','primary'))
  if(op==='confirm')return start()
  if(op==='share')return share()
